@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"distributed-rate-limiter/internal/limiter"
-	"distributed-rate-limiter/internal/middleware"
+	"github.com/prajwolkk/distributed-rate-limiter/internal/limiter"
+	"github.com/prajwolkk/distributed-rate-limiter/internal/middleware"
 
 	"github.com/redis/go-redis/v9"
 )

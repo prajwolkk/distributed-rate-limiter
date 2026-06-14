@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"distributed-rate-limiter/internal/limiter"
+	"github.com/prajwolkk/distributed-rate-limiter/internal/limiter"
 )
 
 // RateLimit creates an HTTP middleware that intercepts requests and enforces limits.
