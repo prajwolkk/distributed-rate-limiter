@@ -1,19 +1,20 @@
 package middleware
 
 import (
+	"context"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/prajwolkk/distributed-rate-limiter/internal/config"
 	"github.com/prajwolkk/distributed-rate-limiter/internal/limiter"
 )
 
-// RateLimit creates an HTTP middleware that intercepts requests and enforces dynamic configurations.
 func RateLimit(limitObj *limiter.Limiter, cfg *config.Config) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// 1. Dynamic Tenant Selection: Extract Tier from header, fallback to anonymous
 			tier := r.Header.Get("X-Tier")
 			rule, exists := cfg.Tiers[tier]
 			if !exists {
@@ -21,37 +22,41 @@ func RateLimit(limitObj *limiter.Limiter, cfg *config.Config) func(http.Handler)
 				rule = cfg.Tiers["anonymous"]
 			}
 
-			// 2. Extract the user's identity and strip the ephemeral port
 			ip, _, err := net.SplitHostPort(r.RemoteAddr)
 			if err != nil {
 				ip = r.RemoteAddr
 			}
-			
-			// Partition the tracking keys in Redis based on Tier + IP
 			redisKey := tier + ":" + ip
 
-			// 3. Drive over to our sliding_window.go coordinator
-			res, err := limitObj.Allow(r.Context(), redisKey, rule.MaxRequests, rule.Window)
+			// Create an isolated context with a strict 15ms execution budget
+			redisCtx, cancel := context.WithTimeout(r.Context(), 15*time.Millisecond)
+			defer cancel()
+
+			// Evaluate metrics against the Redis instance pool
+			res, err := limitObj.Allow(redisCtx, redisKey, rule.MaxRequests, rule.Window)
+			
 			if err != nil {
-				// Fail-safe: if Redis goes down, we throw a 500 server error
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-				return
+				// FAANG SIGNAL RECEIVED: Log failure and seamlessly drop down to local state engine
+				log.Printf("WARN: Redis state layer failure detected: [%v]. Degrading to local memory loop.", err)
+				
+				// Fallback to local in-memory sliding window evaluation thread
+				res = limitObj.AllowLocal(redisKey, rule.MaxRequests, rule.Window)
+				
+				// Tag the response so downstream clients or proxies see that we're degraded
+				w.Header().Set("X-Limiter-Fallback", "true")
 			}
 
-			// 4. Inject standard FAANG operational screening headers
 			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(rule.MaxRequests))
 			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(res.Remaining))
 			w.Header().Set("X-RateLimit-Reset", strconv.Itoa(res.ResetTTL))
 
-			// 5. Handle structural blocking if capacity exhausted
 			if !res.Allowed {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
 				w.Write([]byte(`{"error": "Too many requests matching your consumption tier. Please slow down."}`))
-				return 
+				return
 			}
 
-			// Approved! Forward to next handler
 			next.ServeHTTP(w, r)
 		})
 	}
