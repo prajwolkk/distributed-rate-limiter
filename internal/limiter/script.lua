@@ -11,11 +11,13 @@ redis.call('ZREMRANGEBYSCORE', key, 0, clear_before)
 local current_requests = redis.call('ZCARD', key)
 
 if current_requests < limit then
-    -- FIX: Use a unique member string (now .. "-" .. math.random()) 
-    -- so rapid requests in the same millisecond don't overwrite each other!
-    local unique_member = now .. "-" .. redis.call('HRANDFIELD', '$', 1) or math.random()
+    -- Clean, safe concatenation using standard built-in functions
+    local unique_id = tostring(now) .. "-" .. tostring(current_requests)
     
-    redis.call('ZADD', key, now, unique_member)
+    -- Log current request with the unique member string
+    redis.call('ZADD', key, now, unique_id)
+    
+    -- Set an expiration for the key to prevent it from growing indefinitely
     redis.call('EXPIRE', key, window + 1)
     return 1 -- Approved
 else
