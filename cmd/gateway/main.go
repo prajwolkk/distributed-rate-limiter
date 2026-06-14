@@ -4,8 +4,8 @@ import (
 	"context"
 	"log"
 	"net/http"
-	"time"
 
+	"github.com/prajwolkk/distributed-rate-limiter/internal/config"
 	"github.com/prajwolkk/distributed-rate-limiter/internal/limiter"
 	"github.com/prajwolkk/distributed-rate-limiter/internal/middleware"
 
@@ -13,17 +13,16 @@ import (
 )
 
 func main() {
-	// 1. Initialize a background context for Redis network calls
 	ctx := context.Background()
+
+	// 1. Load default system configuration mapping
+	cfg := config.LoadDefaultConfig()
 
 	// 2. Connect to your local Redis instance pool
 	rdb := redis.NewClient(&redis.Options{
-		Addr:     "localhost:6379", // Default local Redis port
-		Password: "",               // No password for local development
-		DB:       0,                // Default database allocation
+		Addr: "localhost:6379", // Default local Redis port
 	})
 
-	// Run a quick ping check to make sure Redis is actually running
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		log.Fatalf("Error: Could not connect to Redis: %v. Is Redis running?", err)
 	}
@@ -32,28 +31,24 @@ func main() {
 	// 3. Create your rate limiter coordinator instance
 	rateLimiter := limiter.NewLimiter(rdb)
 
-	// 4. Create a mock target API endpoint (The "Inside Room")
+	// 4. Create a mock target API endpoint
 	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"message": "Success! You hit the protected API endpoint."}`))
 	})
 
-	// 5. Configure the rules and wrap the API with our Guard Middleware
-	// Rule: Maximum of 5 requests every 10 seconds per user IP
-	maxRequests := 5
-	timeWindow := 10 * time.Second
-
-	protectedRoutes := middleware.RateLimit(rateLimiter, maxRequests, timeWindow)(apiHandler)
+	// 5. Inject configuration map to dynamically resolve tenant boundaries
+	// FIXED HERE: We now pass (rateLimiter, cfg) instead of raw maxRequests/timeWindow
+	protectedRoutes := middleware.RateLimit(rateLimiter, cfg)(apiHandler)
 
 	// 6. Bind the protected route to our API Gateway path
 	http.Handle("/api/v1/resource", protectedRoutes)
 
-	log.Println("API Gateway Server boot-up successful on http://localhost:8080")
-	log.Println("Security rules applied: Max 5 requests per 10 seconds.")
+	log.Printf("API Gateway Server boot-up successful on http://localhost%s", cfg.Port)
+	log.Println("Multi-tenant engine active. Rules configured for: anonymous, premium.")
 
-	// Start the server and listen on port 8080
-	if err := http.ListenAndServe(":8080", nil); err != nil {
+	if err := http.ListenAndServe(cfg.Port, nil); err != nil {
 		log.Fatalf("Gateway server crashed: %v", err)
 	}
 }
